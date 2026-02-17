@@ -26,7 +26,7 @@
 ## 安装 Installation
 
 ```bash
-git clone https://github.com/your-username/mac-cleaner.git
+git clone https://github.com/1to9dota/mac-cleaner.git
 cd mac-cleaner
 pip install -e .
 ```
