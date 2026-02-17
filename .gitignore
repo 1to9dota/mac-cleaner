@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+*.egg-info/
+dist/
+build/
+*.egg
+
+# 虚拟环境
+.venv/
+venv/
+env/
+
+# 测试缓存
+.pytest_cache/
+.coverage
+htmlcov/
+
+# 测试数据（临时生成，不入库）
+test_data/
+
+# IDE
+.DS_Store
+.idea/
+.vscode/
+
+# Claude Code 内部文件
+.claude/
