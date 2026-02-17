@@ -87,8 +87,11 @@ def _find_named_dirs(root: str, target_name: str, max_depth: int = MAX_SCAN_DEPT
             # 查找目标目录（就地修改 dirs 来控制遍历方向）
             found = [d for d in dirs if d == target_name]
             for d in found:
-                results.append(os.path.join(dirpath, d))
-                dirs.remove(d)  # 找到后不再向下遍历目标内部
+                full_path = os.path.join(dirpath, d)
+                # 跳过软链接（如 Raycast extensions/node_modules → /Applications/...）
+                if not os.path.islink(full_path):
+                    results.append(full_path)
+                dirs.remove(d)  # 无论是否软链接，都不再向下遍历
 
     except (PermissionError, OSError):
         pass

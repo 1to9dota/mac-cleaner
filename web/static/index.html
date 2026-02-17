@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Mac Space Cleaner</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    /* 进度条动画 */
+    @keyframes scan-pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.5; }
+    }
+    .scanning { animation: scan-pulse 1.2s ease-in-out infinite; }
+  </style>
+</head>
+<body class="bg-gray-950 text-gray-100 min-h-screen font-mono">
+
+  <div class="max-w-5xl mx-auto px-4 py-8">
+
+    <!-- 标题 -->
+    <div class="mb-8">
+      <h1 class="text-2xl font-bold text-white">🧹 Mac Space Cleaner</h1>
+      <p class="text-gray-400 text-sm mt-1">扫描并清理 node_modules / .venv / 缓存等占用空间</p>
+    </div>
+
+    <!-- 磁盘状态卡片 -->
+    <div id="disk-status" class="bg-gray-900 rounded-xl p-5 mb-6 border border-gray-800">
+      <div class="flex justify-between items-center mb-3">
+        <span class="text-sm text-gray-400">磁盘使用情况</span>
+        <span id="disk-text" class="text-sm text-gray-300">加载中...</span>
+      </div>
+      <div class="w-full bg-gray-800 rounded-full h-3 overflow-hidden">
+        <div id="disk-bar" class="h-3 rounded-full transition-all duration-500 bg-blue-500" style="width: 0%"></div>
+      </div>
+      <div class="flex justify-between mt-2 text-xs text-gray-500">
+        <span id="disk-used">--</span>
+        <span id="disk-free">--</span>
+      </div>
+    </div>
+
+    <!-- 操作按钮 -->
+    <div class="flex gap-3 mb-6">
+      <button id="btn-scan"
+        onclick="startScan()"
+        class="flex items-center gap-2 px-5 py-2.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg font-medium transition-colors">
+        <span id="scan-icon">🔍</span>
+        <span id="scan-label">开始扫描</span>
+      </button>
+      <button id="btn-clean"
+        onclick="startClean()"
+        disabled
+        class="flex items-center gap-2 px-5 py-2.5 bg-red-700 hover:bg-red-600 text-white rounded-lg font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed">
+        🗑 清理选中项（<span id="selected-size">0B</span>）
+      </button>
+    </div>
+
+    <!-- 扫描进度提示 -->
+    <div id="scan-hint" class="hidden text-sm text-blue-400 mb-4 scanning">
+      ⏳ 扫描中，通常需要 30-60 秒...
+    </div>
+
+    <!-- 清理结果提示 -->
+    <div id="clean-result" class="hidden mb-4 p-4 rounded-lg border"></div>
+
+    <!-- 扫描结果区域 -->
+    <div id="results" class="hidden">
+
+      <!-- 汇总行 -->
+      <div id="summary-bar" class="flex gap-4 mb-5 text-sm">
+        <span class="text-gray-400">扫描完成：</span>
+        <span id="summary-safe" class="text-green-400"></span>
+        <span id="summary-cautious" class="text-yellow-400"></span>
+      </div>
+
+      <!-- 全选工具栏 -->
+      <div class="flex gap-3 mb-4 text-sm">
+        <button onclick="selectAll('safe')"
+          class="px-3 py-1 bg-green-900/50 hover:bg-green-900 text-green-300 rounded border border-green-800 transition-colors">
+          ☑ 全选安全项
+        </button>
+        <button onclick="selectAll('cautious')"
+          class="px-3 py-1 bg-yellow-900/50 hover:bg-yellow-900 text-yellow-300 rounded border border-yellow-800 transition-colors">
+          ☑ 全选谨慎项
+        </button>
+        <button onclick="selectNone()"
+          class="px-3 py-1 bg-gray-800 hover:bg-gray-700 text-gray-300 rounded border border-gray-700 transition-colors">
+          ☐ 全不选
+        </button>
+      </div>
+
+      <!-- ✅ 安全项 -->
+      <div id="section-safe" class="mb-5">
+        <h2 class="text-sm font-semibold text-green-400 mb-2 flex items-center gap-2">
+          ✅ 安全项
+          <span class="text-gray-500 font-normal" id="safe-subtitle"></span>
+        </h2>
+        <div id="table-safe" class="rounded-lg overflow-hidden border border-gray-800"></div>
+      </div>
+
+      <!-- ⚠️ 谨慎项 -->
+      <div id="section-cautious" class="mb-5 hidden">
+        <h2 class="text-sm font-semibold text-yellow-400 mb-2 flex items-center gap-2">
+          ⚠️ 谨慎项
+          <span class="text-xs text-gray-500 font-normal">— 清理后可能影响性能，需重建缓存</span>
+          <span class="text-gray-500 font-normal" id="cautious-subtitle"></span>
+        </h2>
+        <div id="table-cautious" class="rounded-lg overflow-hidden border border-gray-800"></div>
+      </div>
+
+      <!-- 🚫 高风险项 -->
+      <div id="section-dangerous" class="mb-5 hidden">
+        <h2 class="text-sm font-semibold text-red-400 mb-2">🚫 高风险项 — 不建议清理</h2>
+        <div id="table-dangerous" class="rounded-lg overflow-hidden border border-gray-800"></div>
+      </div>
+
+    </div>
+
+  </div>
+
+  <script>
+    // ── 状态 ──────────────────────────────────────
+    let scanTargets = [];   // 上次扫描结果
+
+    // ── 初始化：加载磁盘状态 ──────────────────────
+    async function loadStatus() {
+      try {
+        const res = await fetch('/api/status');
+        const d = await res.json();
+
+        document.getElementById('disk-text').textContent =
+          `${d.used_percent}% 已使用`;
+        document.getElementById('disk-used').textContent =
+          `已用 ${d.used_gb}GB`;
+        document.getElementById('disk-free').textContent =
+          `剩余 ${d.free_gb}GB / ${d.total_gb}GB`;
+
+        const bar = document.getElementById('disk-bar');
+        bar.style.width = `${d.used_percent}%`;
+        // 超过 90% 变红
+        if (d.used_percent >= 90) bar.className = bar.className.replace('bg-blue-500', 'bg-red-500');
+        else if (d.used_percent >= 70) bar.className = bar.className.replace('bg-blue-500', 'bg-orange-500');
+      } catch (e) {
+        document.getElementById('disk-text').textContent = '获取失败';
+      }
+    }
+
+    // ── 扫描 ──────────────────────────────────────
+    async function startScan() {
+      // 重置 UI
+      document.getElementById('btn-scan').disabled = true;
+      document.getElementById('scan-icon').textContent = '⏳';
+      document.getElementById('scan-label').textContent = '扫描中...';
+      document.getElementById('scan-hint').classList.remove('hidden');
+      document.getElementById('results').classList.add('hidden');
+      document.getElementById('clean-result').classList.add('hidden');
+
+      try {
+        const res = await fetch('/api/scan', { method: 'POST' });
+        if (!res.ok) throw new Error(await res.text());
+        const data = await res.json();
+
+        scanTargets = data.targets;
+        renderResults(data);
+        updateSelectedSize();
+        loadStatus();  // 刷新磁盘状态
+
+      } catch (e) {
+        showError('扫描失败：' + e.message);
+      } finally {
+        document.getElementById('btn-scan').disabled = false;
+        document.getElementById('scan-icon').textContent = '🔍';
+        document.getElementById('scan-label').textContent = '重新扫描';
+        document.getElementById('scan-hint').classList.add('hidden');
+      }
+    }
+
+    // ── 渲染结果 ──────────────────────────────────
+    function renderResults(data) {
+      const { targets, summary } = data;
+
+      // 汇总
+      document.getElementById('summary-safe').textContent =
+        `✅ 安全 ${summary.safe_count} 项 ${summary.safe_size_human}`;
+      document.getElementById('summary-cautious').textContent =
+        `⚠️ 谨慎 ${summary.cautious_count} 项 ${summary.cautious_size_human}`;
+
+      const safeItems = targets.filter(t => t.safety === 'safe');
+      const cautiousItems = targets.filter(t => t.safety === 'cautious');
+      const dangerousItems = targets.filter(t => t.safety === 'dangerous');
+
+      // 渲染各分组（安全项默认全选）
+      renderTable('table-safe', safeItems, true);
+      document.getElementById('safe-subtitle').textContent =
+        `（${safeItems.length} 项，${summary.safe_size_human}）`;
+
+      if (cautiousItems.length > 0) {
+        renderTable('table-cautious', cautiousItems, false);
+        document.getElementById('cautious-subtitle').textContent =
+          `（${cautiousItems.length} 项，${summary.cautious_size_human}）`;
+        document.getElementById('section-cautious').classList.remove('hidden');
+      }
+
+      if (dangerousItems.length > 0) {
+        renderTable('table-dangerous', dangerousItems, false);
+        document.getElementById('section-dangerous').classList.remove('hidden');
+      }
+
+      document.getElementById('results').classList.remove('hidden');
+      document.getElementById('btn-clean').disabled = false;
+    }
+
+    function renderTable(containerId, items, defaultChecked) {
+      if (items.length === 0) {
+        document.getElementById(containerId).innerHTML =
+          '<p class="px-4 py-3 text-sm text-gray-500">无</p>';
+        return;
+      }
+
+      // 按大小降序排列
+      const sorted = [...items].sort((a, b) => b.size - a.size);
+
+      const rows = sorted.map(item => `
+        <label class="flex items-center gap-3 px-4 py-2.5 hover:bg-gray-800/60 cursor-pointer border-b border-gray-800/50 last:border-0 transition-colors">
+          <input type="checkbox"
+            class="scan-item w-4 h-4 rounded accent-blue-500 flex-shrink-0"
+            data-path="${escHtml(item.path)}"
+            data-size="${item.size}"
+            data-safety="${item.safety}"
+            ${defaultChecked ? 'checked' : ''}
+            onchange="updateSelectedSize()">
+          <span class="text-xs text-gray-400 w-28 flex-shrink-0">${escHtml(item.type)}</span>
+          <span class="text-xs text-gray-300 flex-1 truncate" title="${escHtml(item.path)}">${escHtml(item.path)}</span>
+          <span class="text-xs text-green-400 w-20 text-right flex-shrink-0">${item.size_human}</span>
+        </label>
+      `).join('');
+
+      document.getElementById(containerId).innerHTML = rows;
+    }
+
+    // ── 全选 / 全不选 ──────────────────────────────
+    function selectAll(safety) {
+      document.querySelectorAll(`.scan-item[data-safety="${safety}"]`)
+        .forEach(cb => cb.checked = true);
+      updateSelectedSize();
+    }
+
+    function selectNone() {
+      document.querySelectorAll('.scan-item').forEach(cb => cb.checked = false);
+      updateSelectedSize();
+    }
+
+    // ── 更新已选大小 ──────────────────────────────
+    function updateSelectedSize() {
+      let total = 0;
+      document.querySelectorAll('.scan-item:checked').forEach(cb => {
+        total += parseInt(cb.dataset.size || 0);
+      });
+      const el = document.getElementById('selected-size');
+      if (el) el.textContent = bytesHuman(total);  // span 可能不存在（清理中），加 null 守卫
+
+      // 有选中时才启用清理按钮
+      const hasSelected = document.querySelectorAll('.scan-item:checked').length > 0;
+      document.getElementById('btn-clean').disabled = !hasSelected;
+    }
+
+    // ── 清理 ──────────────────────────────────────
+    async function startClean() {
+      const checked = document.querySelectorAll('.scan-item:checked');
+      const paths = Array.from(checked).map(cb => cb.dataset.path);
+
+      if (paths.length === 0) return;
+
+      const sizeText = document.getElementById('selected-size').textContent;
+      if (!confirm(`确认清理 ${paths.length} 项（${sizeText}）？\n\n此操作不可撤销。`)) return;
+
+      document.getElementById('btn-clean').disabled = true;
+      document.getElementById('btn-clean').innerHTML = '⏳ 清理中...';
+
+      try {
+        const res = await fetch('/api/clean', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ paths })
+        });
+        const data = await res.json();
+
+        if (!res.ok) {
+          showError('清理失败：' + (data.detail || '未知错误'));
+          return;
+        }
+
+        // 从列表中移除已清理的项目
+        data.success.forEach(path => {
+          const cb = document.querySelector(`.scan-item[data-path="${CSS.escape(path)}"]`);
+          if (cb) cb.closest('label').remove();
+        });
+
+        // 显示结果
+        showSuccess(data);
+        loadStatus();  // 刷新磁盘空间（updateSelectedSize 统一在 finally 里调用）
+
+      } catch (e) {
+        showError('清理失败：' + e.message);
+      } finally {
+        // 先恢复按钮 HTML（重建 span#selected-size），再调用 updateSelectedSize
+        document.getElementById('btn-clean').innerHTML =
+          '🗑 清理选中项（<span id="selected-size">0B</span>）';
+        document.getElementById('btn-clean').disabled = false;
+        updateSelectedSize();  // span 已重建，可以安全调用
+      }
+    }
+
+    // ── 结果提示 ──────────────────────────────────
+    function showSuccess(data) {
+      const el = document.getElementById('clean-result');
+      const failedHtml = data.failed.length > 0
+        ? `<div class="mt-2 text-xs text-red-400">❌ ${data.failed.length} 项失败：` +
+          data.failed.slice(0, 3).map(f => `${f.path}: ${f.error}`).join('<br>') +
+          '</div>'
+        : '';
+      el.className = 'mb-4 p-4 rounded-lg border bg-green-900/30 border-green-800 text-green-300';
+      el.innerHTML = `🎉 清理完成！释放 <strong>${data.freed_human}</strong>，共 ${data.success.length} 项${failedHtml}`;
+      el.classList.remove('hidden');
+    }
+
+    function showError(msg) {
+      const el = document.getElementById('clean-result');
+      el.className = 'mb-4 p-4 rounded-lg border bg-red-900/30 border-red-800 text-red-300';
+      el.textContent = msg;
+      el.classList.remove('hidden');
+    }
+
+    // ── 工具函数 ──────────────────────────────────
+    function bytesHuman(size) {
+      const units = ['B', 'KB', 'MB', 'GB'];
+      for (const u of units) {
+        if (size < 1024) return `${size.toFixed(1)}${u}`;
+        size /= 1024;
+      }
+      return `${size.toFixed(1)}TB`;
+    }
+
+    function escHtml(str) {
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    // ── 启动 ──────────────────────────────────────
+    loadStatus();
+  </script>
+
+</body>
+</html>

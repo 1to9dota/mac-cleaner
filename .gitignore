@@ -27,5 +27,6 @@ test_data/
 .idea/
 .vscode/
 
-# Claude Code 内部文件
+# Claude Code 内部文件（根目录 CLAUDE.md 保留，子目录的排除）
 .claude/
+*/CLAUDE.md
